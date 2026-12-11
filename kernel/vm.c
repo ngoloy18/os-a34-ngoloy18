@@ -4,6 +4,7 @@
 #include "elf.h"
 #include "riscv.h"
 #include "defs.h"
+#include "vmstat.h"
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
@@ -488,4 +489,95 @@ ismapped(pagetable_t pagetable, uint64 va)
     return 1;
   }
   return 0;
+}
+
+static void
+vmprint_walk(pagetable_t pt, int level, uint64 base)
+{
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pt[i];
+
+    if (!(pte & PTE_V))
+      continue;
+
+    uint64 va = base + ((uint64)i << (12 + 9 * level));
+
+    if (va >= MAXVA - 2 * PGSIZE)
+      continue;
+
+    uint64 pa = PTE2PA(pte);
+
+    for (int j = 0; j < 3 - level; j++)
+      printk("| ");
+
+    printk("%d va=%p pte=%p pa=%p",
+           i, (void *)va, (void *)pte, (void *)pa);
+
+    if (pte & (PTE_R | PTE_W | PTE_X)) {
+      printk(" %c%c%c%c\n",
+             (pte & PTE_R) ? 'R' : '-',
+             (pte & PTE_W) ? 'W' : '-',
+             (pte & PTE_X) ? 'X' : '-',
+             (pte & PTE_U) ? 'U' : '-');
+    } else {
+      printk("\n");
+
+      if (level > 0)
+        vmprint_walk((pagetable_t)pa, level - 1, va);
+    }
+  }
+}
+
+void
+vmprint(pagetable_t pt)
+{
+  printk("root %p\n", (void *)pt);
+  vmprint_walk(pt, 2, 0);
+}
+
+static void
+vmstat_count(pagetable_t pt, int level, uint64 base,
+             struct vmstat *st)
+{
+  st->ptpages++;
+
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pt[i];
+
+    if (!(pte & PTE_V))
+      continue;
+
+    uint64 span = 1ULL << (12 + 9 * level);
+    uint64 va = base + (uint64)i * span;
+
+    if (pte & (PTE_R | PTE_W | PTE_X)) {
+      if (va < st->sz) {
+        uint64 bytes = st->sz - va;
+
+        if (bytes > span)
+          bytes = span;
+
+        st->resident += PGROUNDUP(bytes) / PGSIZE;
+      }
+    } else if (level > 0) {
+      vmstat_count((pagetable_t)PTE2PA(pte),
+                   level - 1, va, st);
+    }
+  }
+}
+
+void
+vmstat_collect(pagetable_t pt, uint64 sz,
+               struct vmstat *st)
+{
+  st->sz = sz;
+  st->resident = 0;
+  st->lazy = 0;
+  st->ptpages = 0;
+  st->freepages = 0;
+
+  vmstat_count(pt, 2, 0, st);
+
+  st->lazy = PGROUNDUP(sz) / PGSIZE - st->resident;
+  st->freepages = kfreepages();
 }

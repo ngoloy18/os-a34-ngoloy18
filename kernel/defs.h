@@ -184,3 +184,8 @@ void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
+
+struct vmstat;
+void vmprint(pagetable_t);
+void vmstat_collect(pagetable_t, uint64, struct vmstat *);
+uint64 kfreepages(void);
